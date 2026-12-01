@@ -41,7 +41,7 @@ last_mav_time = 0.0
 gazebo_proc = None
 gazebo_launching = False
 pending_mission = None
-PX4_DIR = "/home/furkan/PX4-Autopilot"
+PX4_DIR = os.environ.get("PX4_DIR", os.path.expanduser("~/PX4-Autopilot"))
 
 latest_telemetry = {
     "lat": RUNWAY_LAT,
@@ -568,6 +568,18 @@ def launch_gazebo():
 
     if gazebo_launching and gazebo_proc is not None and gazebo_proc.poll() is None:
         return True, "Gazebo zaten başlatılıyor."
+
+    if not os.path.isdir(PX4_DIR):
+        return False, f"PX4-Autopilot dizini bulunamadı: {PX4_DIR}"
+
+    # iris_fpv_cam airframe linki yoksa otomatik oluştur
+    airframes_dir = os.path.join(PX4_DIR, "build/px4_sitl_default/rootfs/etc/init.d-posix/airframes")
+    fpv_link = os.path.join(airframes_dir, "10015_gazebo-classic_iris_fpv_cam")
+    if os.path.isdir(airframes_dir) and not os.path.exists(fpv_link):
+        try:
+            os.symlink("10015_gazebo-classic_iris", fpv_link)
+        except Exception:
+            pass
 
     # Eski/takılı kalmış gzserver, gzclient ve px4 süreçlerini temizle (port 11345/4560 çakışmasını önler)
     subprocess.run(["pkill", "-9", "-f", "gzserver"], stderr=subprocess.DEVNULL)
