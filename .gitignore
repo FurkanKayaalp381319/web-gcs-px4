@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+*.pyo
+nano.save
+*.log
+.DS_Store

@@ -1,0 +1,781 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+    <meta http-equiv="Pragma" content="no-cache" />
+    <meta http-equiv="Expires" content="0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Web-GCS | Yer Kontrol İstasyonu</title>
+    
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+// -------------------------------------------------
+//  Konuma Git – Kullanıcıdan lat, lon ve opsiyonel alt al
+// -------------------------------------------------
+async function openGotoDialog() {
+    // Enlem (lat) girdisi – mevcut telemetri değeriyle ön doldurulur
+    const latStr = prompt("Enlem (°) girin:", currentDroneLat.toFixed(6));
+    if (latStr === null) return; // Kullanıcı iptal etti
+
+    // Boylam (lon) girdisi
+    const lonStr = prompt("Boylam (°) girin:", currentDroneLon.toFixed(6));
+    if (lonStr === null) return;
+
+    // İrtifa (altitude) – boş bırakılırsa mevcut irtifa korunur
+    const altStr = prompt("İrtifa (m) – boş bırakılırsa mevcut:", "");
+
+    // Parametre objesini oluştur
+    const params = {
+        lat: parseFloat(latStr),
+        lon: parseFloat(lonStr)
+    };
+    if (altStr !== null && altStr.trim() !== "") {
+        params.altitude = parseFloat(altStr);
+    }
+
+    // Web‑GCS backend‑ine komutu gönder
+    await sendDroneCommand('goto', params);
+}</script>
+
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        body { background-color: #121212; color: #ffffff; overflow: hidden; height: 100vh; display: flex; flex-direction: column; }
+
+        #topbar {
+            height: 52px; background-color: #0a0a0a; display: flex; align-items: center; justify-content: space-between;
+            padding: 0 20px; border-bottom: 2px solid #222; z-index: 1000;
+        }
+
+        .brand { display: flex; align-items: center; gap: 10px; font-weight: bold; font-size: 17px; color: #00adb5; }
+        .status-pill { font-size: 11px; padding: 3px 8px; border-radius: 12px; font-weight: 600; }
+        .status-connected { background-color: #2e7d32; color: #fff; }
+        .status-sim { background-color: #37474f; color: #eee; }
+
+        .telemetry-badges { display: flex; gap: 10px; font-size: 13px; }
+        .badge { background: #1c1c1c; padding: 6px 12px; border-radius: 6px; border: 1px solid #333; display: flex; gap: 6px; }
+        .badge .label { color: #888; }
+        .badge .val { color: #00adb5; font-weight: bold; }
+
+        #arm-badge.armed { background-color: #b71c1c; border-color: #ff5252; }
+        #arm-badge.armed .val { color: #fff; }
+
+        #map-container { position: relative; flex: 1; width: 100%; height: 100%; }
+        #map { width: 100%; height: 100%; cursor: default; }
+        #map.drawing-active { cursor: crosshair !important; }
+
+        #control-panel {
+            position: absolute; top: 20px; left: 20px; z-index: 1000;
+            background: rgba(18, 18, 18, 0.94); backdrop-filter: blur(8px);
+            padding: 14px; border-radius: 10px; border: 1px solid #333;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.6); display: flex; flex-direction: column; gap: 8px; width: 220px;
+            max-height: calc(100vh - 235px); overflow-y: auto;
+        }
+
+        .panel-title { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #888; font-weight: bold; margin-bottom: 2px; text-align: center; }
+
+        .btn {
+            background-color: #262626; color: #fff; border: 1px solid #444; padding: 9px 12px;
+            border-radius: 6px; font-size: 13px; font-weight: 600; cursor: pointer;
+            transition: all 0.15s ease; display: flex; align-items: center; justify-content: center; gap: 6px;
+        }
+        .btn:hover { background-color: #333; border-color: #00adb5; color: #00adb5; }
+        .btn:active { transform: scale(0.97); }
+
+        .btn-focus { background-color: #0277bd; border-color: #0288d1; font-weight: bold; }
+        .btn-focus:hover { background-color: #0288d1; color: #fff; }
+
+        .btn-teleport { background-color: #4527a0; border-color: #512da8; font-size: 12px; }
+        .btn-teleport:hover { background-color: #512da8; color: #fff; }
+
+        .btn-plan { background-color: #e65100; border-color: #f57c00; }
+        .btn-plan.active { background-color: #ff9800; color: #000; border-color: #ffa726; animation: pulse 1.5s infinite; }
+
+        #plan-submenu {
+            display: none; flex-direction: column; gap: 6px;
+            background: #1a1a1a; border: 1px solid #333; border-radius: 6px; padding: 6px;
+        }
+        #plan-submenu.open { display: flex; }
+        
+        .btn-mission { background-color: #00796b; border-color: #00897b; font-weight: bold; }
+        .btn-mission:hover { background-color: #00897b; color: #fff; }
+        .btn-stop { background-color: #b71c1c; border-color: #ff1744; }
+
+        .speed-control-box {
+            background: #1a1a1a; border: 1px solid #333; border-radius: 6px;
+            padding: 8px 10px; display: flex; flex-direction: column; gap: 6px;
+        }
+        .speed-header {
+            display: flex; justify-content: space-between; align-items: center;
+            font-size: 12px; color: #bbb;
+        }
+        .speed-header span.val { color: #00e5ff; font-weight: bold; }
+        .speed-input-row { display: flex; gap: 6px; align-items: center; }
+        .speed-input-row input[type="range"] {
+            flex: 1; accent-color: #00adb5; cursor: pointer;
+        }
+        #camera-widget {
+            position: absolute; bottom: 12px; left: 16px; z-index: 1000;
+            width: 220px; background: rgba(18, 18, 18, 0.94); backdrop-filter: blur(8px);
+            border: 1px solid #333; border-radius: 10px; overflow: hidden;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.65);
+        }
+        .cam-header {
+            display: flex; justify-content: space-between; align-items: center;
+            padding: 6px 10px; background: #1a1a1a; border-bottom: 1px solid #2b2b2b;
+            font-size: 11px; font-weight: 700; color: #ddd;
+        }
+        .cam-status-dot {
+            display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+            background: #666; margin-right: 6px;
+        }
+        .cam-status-dot.live { background: #00e676; box-shadow: 0 0 8px #00e676; }
+        .cam-body {
+            position: relative; width: 100%; height: 130px; background: #0b0b0b;
+            display: flex; align-items: center; justify-content: center;
+        }
+        #drone-cam-img {
+            width: 100%; height: 100%; object-fit: cover; display: none;
+        }
+        #cam-placeholder {
+            color: #777; font-size: 12px; text-align: center; padding: 12px;
+        }
+        }
+        .speed-input-row input[type="number"] {
+            width: 54px; background: #111; color: #fff; border: 1px solid #444;
+            border-radius: 4px; padding: 3px 5px; font-size: 12px; text-align: center;
+        }
+
+        @keyframes pulse {
+            0% { box-shadow: 0 0 0 0 rgba(255, 152, 0, 0.7); }
+            70% { box-shadow: 0 0 0 8px rgba(255, 152, 0, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(255, 152, 0, 0); }
+        }
+
+        .drone-marker-box {
+            position: relative; width: 48px; height: 48px; display: flex; align-items: center; justify-content: center;
+        }
+        .drone-radar-ring {
+            position: absolute; width: 44px; height: 44px; border-radius: 50%;
+            border: 2px solid #00e5ff; background: rgba(0, 229, 255, 0.2);
+            animation: radarPulse 2s infinite ease-out; pointer-events: none;
+        }
+        @keyframes radarPulse {
+            0% { transform: scale(0.6); opacity: 1; }
+            100% { transform: scale(1.6); opacity: 0; }
+        }
+        .drone-label {
+            position: absolute; top: -18px; left: 50%; transform: translateX(-50%);
+            background: #00adb5; color: #000; font-size: 10px; font-weight: 900;
+            padding: 1px 6px; border-radius: 4px; white-space: nowrap; box-shadow: 0 2px 4px rgba(0,0,0,0.5);
+        }
+
+        .wp-pin {
+            background: #ff9800; color: #000; font-weight: bold; border-radius: 50%;
+            width: 26px; height: 26px; display: flex; align-items: center; justify-content: center;
+            font-size: 12px; border: 2px solid #fff; box-shadow: 0 2px 6px rgba(0,0,0,0.6);
+        }
+        .wp-pin.active { background: #00e676; color: #000; transform: scale(1.25); border-color: #fff; }
+
+        #notification-box {
+            position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%);
+            background: rgba(15, 15, 15, 0.95); border: 1px solid #00adb5; padding: 10px 22px;
+            border-radius: 8px; font-size: 14px; z-index: 1000; display: none; box-shadow: 0 4px 20px rgba(0, 173, 181, 0.3);
+        }
+
+        #plan-banner {
+            position: absolute; top: 20px; left: 50%; transform: translateX(-50%);
+            background: rgba(230, 81, 0, 0.95); color: #fff; padding: 8px 18px;
+            border-radius: 20px; font-size: 13px; font-weight: 600; z-index: 1000; display: none;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.4);
+        }
+    </style>
+</head>
+<body>
+
+    <div id="topbar">
+        <div class="brand">
+            <span>✈️ Web-GCS</span>
+            <span id="conn-pill" class="status-pill status-sim">HAREKETSİZ</span>
+        </div>
+        <div class="telemetry-badges">
+            <div class="badge" id="arm-badge">
+                <span class="label">Motor:</span>
+                <span class="val" id="arm-val">DISARMED</span>
+            </div>
+            <div class="badge">
+                <span class="label">Durum:</span>
+                <span class="val" id="mode-val">PISTTE</span>
+            </div>
+            <div class="badge">
+                <span class="label">İrtifa:</span>
+                <span class="val" id="alt-val">0.0 m</span>
+            </div>
+            <div class="badge">
+                <span class="label">Hız:</span>
+                <span class="val" id="speed-val">0.0 m/s</span>
+            </div>
+            <div class="badge">
+                <span class="label">Pusula:</span>
+                <span class="val" id="heading-val">90°</span>
+            </div>
+        </div>
+    </div>
+
+    <div id="map-container">
+        <div id="control-panel">
+            <div class="panel-title">Rota Planlayıcı</div>
+            <button id="btn-plan-menu" class="btn btn-plan" onclick="togglePlanMenu()">🗺️ Rota Belirle ▾</button>
+            <div id="plan-submenu">
+                <button id="btn-toggle-plan" class="btn btn-plan" onclick="togglePlanMode()">✏️ Rota Çiz</button>
+                <button id="btn-land-point" class="btn" onclick="toggleLandMode()" style="background-color:#6a1b9a; border-color:#8e24aa;">🛬 İniş Yap</button>
+                <button id="btn-add-rtl" class="btn" onclick="addReturnToRunway()" style="background-color:#1565c0; border-color:#1e88e5;">🏠 Piste Dön</button>
+            </div>
+            <button id="btn-start-mission" class="btn btn-mission" onclick="startMission()">🚀 Görevi Başlat (Uç)</button>
+            <button class="btn" onclick="clearMission()">🗑️ Rotayı Temizle</button>
+
+            <hr style="border: 0; border-top: 1px solid #333; margin: 4px 0;">
+            <button class="btn btn-focus" onclick="focusOnDrone()">🎯 Uçağa Odaklan (Bul)</button>
+            <button class="btn btn-teleport" onclick="teleportDroneToScreen()">📍 Uçağı Buraya Getir</button>
+            
+            <hr style="border: 0; border-top: 1px solid #333; margin: 4px 0;">
+            <div class="panel-title">Uçuş Kontrolleri</div>
+            <button id="btn-speed-toggle" class="btn" onclick="toggleSpeedBox()">⚡ Hızı Ayarla ▾</button>
+            <div id="speed-panel" class="speed-control-box" style="display: none;">
+                <div class="speed-header">
+                    <span>Hedef Hız</span>
+                    <span class="val" id="target-speed-label">12 m/s</span>
+                </div>
+                <div class="speed-input-row">
+                    <input type="range" id="speed-slider" min="1" max="12" step="0.5" value="12" oninput="syncSpeedInputs(this.value)">
+                    <input type="number" id="speed-number" min="1" max="12" step="0.5" value="12" oninput="syncSpeedInputs(this.value)">
+                </div>
+                <div id="speed-limit-info" style="font-size: 10px; color: #888; text-align: right;">Limit: 1–12 m/s (VARSAYILAN)</div>
+            </div>
+
+            <button id="btn-alt-toggle" class="btn" onclick="toggleAltBox()">📏 İrtifayı Ayarla ▾</button>
+            <div id="alt-panel" class="speed-control-box" style="display: none;">
+                <div class="speed-header">
+                    <span>Hedef İrtifa</span>
+                    <span class="val" id="target-alt-label">25 m</span>
+                </div>
+                <div class="speed-input-row">
+                    <input type="range" id="alt-slider" min="0" max="50" step="1" value="25" oninput="syncAltInputs(this.value)">
+                    <input type="number" id="alt-number" min="0" max="50" step="1" value="25" oninput="syncAltInputs(this.value)">
+                </div>
+                <div style="font-size: 10px; color: #aaa; text-align: right;">Limit: 0–50 m</div>
+            </div>
+            <button class="btn btn-stop" onclick="sendDroneCommand('stop')">🛑 ACİL DURDUR (STOP)</button>
+            <button class="btn" onclick="sendDroneCommand('reset')">🔄 Piste Sıfırla</button>
+        </div>
+
+        <div id="plan-banner">📍 Haritaya tıklayarak sırayla uçuş noktaları belirleyin</div>
+        <div id="notification-box"></div>
+        <div id="camera-widget">
+            <div class="cam-header">
+                <span><span id="cam-dot" class="cam-status-dot"></span>📷 Drone Kamerası</span>
+                <button onclick="toggleCameraWidget()" style="background:none;border:none;color:#aaa;cursor:pointer;font-size:13px;" title="Küçült/Büyüt">▾</button>
+            </div>
+            <div class="cam-body" id="cam-body">
+                <img id="drone-cam-img" src="/api/camera" alt="Drone FPV Kamera">
+                <div id="cam-placeholder">📷 Gazebo kamera akışı bekleniyor...</div>
+            </div>
+        </div>
+        <div id="map"></div>
+    </div>
+
+    <script>
+        let currentDroneLat = 40.9875;
+        let currentDroneLon = 29.0367;
+        let homeLat = 40.9875;
+        let homeLon = 29.0367;
+        let currentDisplayHeading = 0;
+
+        const map = L.map('map', { zoomControl: false }).setView([currentDroneLat, currentDroneLon], 16);
+        L.control.zoom({ position: 'topright' }).addTo(map);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap' }).addTo(map);
+
+        const droneIcon = L.divIcon({
+            className: 'custom-drone-icon',
+            html: `
+                <div class="drone-marker-box">
+                    <div class="drone-label">UÇAK</div>
+                    <div class="drone-radar-ring"></div>
+                    <div id="drone-svg-wrapper" style="transform: rotate(0deg); transition: transform 0.15s linear;">
+                        <svg width="44" height="44" viewBox="0 0 24 24" fill="#00e5ff" xmlns="http://www.w3.org/2000/svg" style="filter: drop-shadow(0 2px 4px rgba(0,0,0,0.8));">
+                            <path d="M21 16V14L13 9V3.5C13 2.67 12.33 2 11.5 2C10.67 2 10 2.67 10 3.5V9L2 14V16L10 13.5V19L8 20.5V22L11.5 21L15 22V20.5L13 19V13.5L21 16Z"/>
+                        </svg>
+                    </div>
+                </div>
+            `,
+            iconSize: [48, 48],
+            iconAnchor: [24, 24]
+        });
+
+        const droneMarker = L.marker([currentDroneLat, currentDroneLon], { icon: droneIcon, zIndexOffset: 2000 }).addTo(map);
+        const flightPath = L.polyline([], { color: '#00e5ff', weight: 4, opacity: 0.95 }).addTo(map);
+
+        // --- GAZEBO BAYLANDS HARİTA SINIRI (Dönüştürülmüş gerçek mesh sınırları: X: -410.7..+371.5 m, Y: -394.2..+158.6 m) ---
+        function getBaylandsBounds(cLat, cLon) {
+            const mPerDegLat = 111320.0;
+            const mPerDegLon = 111320.0 * Math.cos(cLat * Math.PI / 180.0);
+            return [
+                [cLat + (-394.2 / mPerDegLat), cLon + (-410.7 / mPerDegLon)],
+                [cLat + (158.6 / mPerDegLat),  cLon + (371.5 / mPerDegLon)]
+            ];
+        }
+
+        const baylandsBoundary = L.rectangle(getBaylandsBounds(homeLat, homeLon), {
+            color: '#ff1744',
+            weight: 3.5,
+            dashArray: '10, 6',
+            fillColor: '#ff1744',
+            fillOpacity: 0.06,
+            interactive: false
+        }).addTo(map);
+
+        function getBoundaryLabelPos(b) {
+            return [b[1][0], (b[0][1] + b[1][1]) / 2.0];
+        }
+
+        const boundaryLabelMarker = L.marker(getBoundaryLabelPos(getBaylandsBounds(homeLat, homeLon)), {
+            interactive: false,
+            zIndexOffset: 1000,
+            icon: L.divIcon({
+                className: 'boundary-label',
+                html: '<div style="background:rgba(213,0,0,0.95);color:#ffffff;font-size:13px;font-weight:800;padding:6px 12px;border:2px solid #ffffff;border-radius:6px;white-space:nowrap;letter-spacing:0.4px;transform:translate(-50%,-115%);box-shadow:0 4px 12px rgba(0,0,0,0.75);">🚧 GAZEBO HARİTA SINIRI (782m × 553m)</div>',
+                iconSize: [0, 0]
+            })
+        }).addTo(map);
+
+        function updateBaylandsBoundary(cLat, cLon) {
+            const b = getBaylandsBounds(cLat, cLon);
+            baylandsBoundary.setBounds(b);
+            boundaryLabelMarker.setLatLng(getBoundaryLabelPos(b));
+        }
+
+        function focusOnDrone() {
+            map.flyTo([currentDroneLat, currentDroneLon], 16, { duration: 1.0 });
+            showNotification("🎯 Uçağa odaklanıldı!");
+        }
+
+        async function teleportDroneToScreen() {
+            const center = map.getCenter();
+            currentDroneLat = center.lat;
+            currentDroneLon = center.lng;
+            homeLat = center.lat;
+            homeLon = center.lng;
+            droneMarker.setLatLng([center.lat, center.lng]);
+            updateBaylandsBoundary(homeLat, homeLon);
+            flightPath.setLatLngs([]);
+            clearMission();
+
+            try {
+                await fetch('/api/command', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ action: 'set_position', lat: center.lat, lon: center.lng })
+                });
+                showNotification("📍 Uçak baktığınız ekranın merkezine yerleştirildi!");
+            } catch (e) {}
+        }
+
+        // --- ROTA PLANLAMA ---
+        let isPlanMode = false;
+        let isLandMode = false;
+        let waypoints = [];
+        let waypointMarkers = [];
+        const plannedRouteLine = L.polyline([], { color: '#ff9800', weight: 3, dashArray: '6, 8', opacity: 0.75 }).addTo(map);
+
+        function togglePlanMenu() {
+            const submenu = document.getElementById('plan-submenu');
+            const menuBtn = document.getElementById('btn-plan-menu');
+            const isOpen = submenu.classList.toggle('open');
+            menuBtn.innerText = isOpen ? "🗺️ Rota Belirle ▴" : "🗺️ Rota Belirle ▾";
+            if (!isOpen) {
+                if (isPlanMode) togglePlanMode();
+                if (isLandMode) toggleLandMode();
+            }
+        }
+
+        function togglePlanMode() {
+            if (!isPlanMode && isLandMode) toggleLandMode();
+            isPlanMode = !isPlanMode;
+            const btn = document.getElementById('btn-toggle-plan');
+            const banner = document.getElementById('plan-banner');
+            const mapEl = document.getElementById('map');
+
+            if (isPlanMode) {
+                btn.innerText = "✏️ Rota Çiz: AÇIK";
+                btn.className = "btn btn-plan active";
+                banner.innerText = "📍 Haritaya tıklayarak sırayla uçuş noktaları belirleyin";
+                banner.style.display = "block";
+                mapEl.classList.add('drawing-active');
+                showNotification("Haritaya tıklayarak sırayla noktalar ekleyin!");
+            } else {
+                btn.innerText = "✏️ Rota Çiz";
+                btn.className = "btn btn-plan";
+                banner.style.display = "none";
+                mapEl.classList.remove('drawing-active');
+            }
+        }
+
+        function toggleLandMode() {
+            if (!isLandMode && isPlanMode) togglePlanMode();
+            isLandMode = !isLandMode;
+            const btn = document.getElementById('btn-land-point');
+            const banner = document.getElementById('plan-banner');
+            const mapEl = document.getElementById('map');
+
+            if (isLandMode) {
+                btn.innerText = "🛬 İniş Yap: AÇIK";
+                btn.style.backgroundColor = "#ab47bc";
+                banner.innerText = "🛬 Haritaya tıklayarak uçağın iniş yapacağı noktayı seçin";
+                banner.style.display = "block";
+                mapEl.classList.add('drawing-active');
+                showNotification("Haritada iniş yapılacak noktaya tıklayın!");
+            } else {
+                btn.innerText = "🛬 İniş Yap";
+                btn.style.backgroundColor = "#6a1b9a";
+                banner.style.display = "none";
+                mapEl.classList.remove('drawing-active');
+            }
+        }
+
+        map.on('click', function(e) {
+            if (!isPlanMode && !isLandMode) return;
+
+            const lat = e.latlng.lat;
+            const lon = e.latlng.lng;
+            const wpIndex = waypoints.length + 1;
+
+            if (isLandMode) {
+                waypoints.push({ lat: lat, lon: lon, alt: 0.0, action: 'land' });
+                const landIcon = L.divIcon({
+                    className: 'wp-pin-container',
+                    html: `<div class="wp-pin" id="wp-marker-${wpIndex}" style="background:#8e24aa; color:#fff;">🛬</div>`,
+                    iconSize: [26, 26],
+                    iconAnchor: [13, 13]
+                });
+                const marker = L.marker([lat, lon], { icon: landIcon, zIndexOffset: 1500 }).addTo(map);
+                marker.bindPopup(`<b>Nokta ${wpIndex}: İniş Noktası (LAND)</b>`);
+                waypointMarkers.push(marker);
+
+                const linePoints = [[currentDroneLat, currentDroneLon], ...waypoints.map(w => [w.lat, w.lon])];
+                plannedRouteLine.setLatLngs(linePoints);
+
+                toggleLandMode();
+                showNotification(`🛬 Nokta ${wpIndex}: İniş noktası eklendi.`);
+                return;
+            }
+
+            waypoints.push({ lat: lat, lon: lon, alt: selectedAltitude });
+
+            const pinIcon = L.divIcon({
+                className: 'wp-pin-container',
+                html: `<div class="wp-pin" id="wp-marker-${wpIndex}">${wpIndex}</div>`,
+                iconSize: [26, 26],
+                iconAnchor: [13, 13]
+            });
+
+            const marker = L.marker([lat, lon], { icon: pinIcon, zIndexOffset: 1500 }).addTo(map);
+            marker.bindPopup(`<b>Nokta ${wpIndex}</b>`);
+            waypointMarkers.push(marker);
+
+            // Çizgi: Uçaktan başlayıp noktalara gitsin
+            const linePoints = [[currentDroneLat, currentDroneLon], ...waypoints.map(w => [w.lat, w.lon])];
+            plannedRouteLine.setLatLngs(linePoints);
+
+            showNotification(`Nokta ${wpIndex} eklendi.`);
+        });
+
+        function addReturnToRunway() {
+            if (waypoints.length === 0) {
+                showNotification("[!] Önce en az 1 rota noktası ekleyin!");
+                return;
+            }
+            const lastWp = waypoints[waypoints.length - 1];
+            if (lastWp.action === 'rtl') {
+                showNotification("[!] Piste dönüş (RTL) zaten son nokta olarak eklendi.");
+                return;
+            }
+
+            const wpIndex = waypoints.length + 1;
+            waypoints.push({ lat: homeLat, lon: homeLon, alt: 25.0, action: 'rtl' });
+
+            const rtlIcon = L.divIcon({
+                className: 'wp-pin-container',
+                html: `<div class="wp-pin" id="wp-marker-${wpIndex}" style="background:#1e88e5; color:#fff;">🏠</div>`,
+                iconSize: [26, 26],
+                iconAnchor: [13, 13]
+            });
+
+            const marker = L.marker([homeLat, homeLon], { icon: rtlIcon, zIndexOffset: 1500 }).addTo(map);
+            marker.bindPopup(`<b>Nokta ${wpIndex}: Piste Dönüş (RTL)</b>`);
+            waypointMarkers.push(marker);
+
+            const linePoints = [[currentDroneLat, currentDroneLon], ...waypoints.map(w => [w.lat, w.lon])];
+            plannedRouteLine.setLatLngs(linePoints);
+
+            showNotification(`🏠 Nokta ${wpIndex}: Piste Dönüş (RTL) rotaya eklendi.`);
+        }
+
+        async function startMission() {
+            if (waypoints.length === 0) {
+                showNotification("[!] Önce haritaya tıklayarak en az 1 nokta ekleyin!");
+                return;
+            }
+
+            if (isPlanMode) togglePlanMode();
+            if (isLandMode) toggleLandMode();
+            const submenu = document.getElementById('plan-submenu');
+            if (submenu.classList.contains('open')) togglePlanMenu();
+            flightPath.setLatLngs([[currentDroneLat, currentDroneLon]]); // Uçuş izini başlangıç noktasından başlat
+            flightPath.bringToFront();
+
+            showNotification(`🚀 ${waypoints.length} noktalı görev başlatılıyor...`);
+
+            try {
+                const response = await fetch('/api/mission', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ waypoints: waypoints })
+                });
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}`);
+                }
+                const res = await response.json();
+                if (res.status === 'ok') {
+                    showNotification(`[✓] ${res.message || 'Görev başladı! Uçak noktalara sırayla uçuyor.'}`);
+                } else {
+                    showNotification(`[!] Hata: ${res.message}`);
+                }
+            } catch (err) {
+                const hint = window.location.protocol === 'file:'
+                    ? 'Arayüzü http://localhost:8080 üzerinden açın.'
+                    : 'server.py çalışıyor mu kontrol edin.';
+                showNotification(`[!] Sunucu hatası (${err.message}). ${hint}`);
+            }
+        }
+
+        function clearMission() {
+            waypoints = [];
+            waypointMarkers.forEach(m => map.removeLayer(m));
+            waypointMarkers = [];
+            plannedRouteLine.setLatLngs([]);
+            sendDroneCommand('clear_mission');
+            showNotification("Rota temizlendi.");
+        }
+
+        function showNotification(msg) {
+            const box = document.getElementById('notification-box');
+            box.innerText = msg;
+            box.style.display = 'block';
+            clearTimeout(window.notifTimeout);
+            window.notifTimeout = setTimeout(() => { box.style.display = 'none'; }, 2600);
+        }
+
+        function toggleCameraWidget() {
+            const body = document.getElementById('cam-body');
+            body.style.display = body.style.display === 'none' ? 'flex' : 'none';
+        }
+
+        function toggleSpeedBox() {
+            const panel = document.getElementById('speed-panel');
+            const btn = document.getElementById('btn-speed-toggle');
+            const open = panel.style.display === 'none';
+            panel.style.display = open ? 'flex' : 'none';
+            btn.innerText = open ? '⚡ Hızı Ayarla ▴' : '⚡ Hızı Ayarla ▾';
+        }
+
+        function toggleAltBox() {
+            const panel = document.getElementById('alt-panel');
+            const btn = document.getElementById('btn-alt-toggle');
+            const open = panel.style.display === 'none';
+            panel.style.display = open ? 'flex' : 'none';
+            btn.innerText = open ? '📏 İrtifayı Ayarla ▴' : '📏 İrtifayı Ayarla ▾';
+        }
+
+        let speedDebounceTimer = null;
+        let altDebounceTimer = null;
+
+        function syncSpeedInputs(val) {
+            const num = parseFloat(val);
+            if (isNaN(num)) return;
+            const slider = document.getElementById('speed-slider');
+            const numberInput = document.getElementById('speed-number');
+            const label = document.getElementById('target-speed-label');
+            const minVal = parseFloat(slider.min);
+            const maxVal = parseFloat(slider.max);
+            const clamped = Math.min(Math.max(num, minVal), maxVal);
+            slider.value = clamped;
+            numberInput.value = val;
+            label.innerText = `${clamped} m/s`;
+
+            clearTimeout(speedDebounceTimer);
+            speedDebounceTimer = setTimeout(() => {
+                if (clamped > 0) sendDroneCommand('set_speed', { speed: clamped });
+            }, 250);
+        }
+
+        let selectedAltitude = 25.0;
+
+        function syncAltInputs(val) {
+            const num = parseFloat(val);
+            if (isNaN(num)) return;
+            const clamped = Math.min(Math.max(num, 0), 50);
+            const slider = document.getElementById('alt-slider');
+            const numberInput = document.getElementById('alt-number');
+            const label = document.getElementById('target-alt-label');
+            slider.value = clamped;
+            numberInput.value = clamped;
+            label.innerText = `${clamped} m`;
+            selectedAltitude = clamped;
+            waypoints.forEach(w => {
+                if (w.action !== 'land') w.alt = clamped;
+            });
+
+            clearTimeout(altDebounceTimer);
+            altDebounceTimer = setTimeout(() => {
+                sendDroneCommand('set_altitude', { altitude: clamped });
+            }, 250);
+        }
+
+        async function sendDroneCommand(action, params = {}) {
+            try {
+                const response = await fetch('/api/command', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ action: action, ...params })
+                });
+                const result = await response.json();
+                if (result.status === 'ok') {
+                    showNotification(`[✓] ${result.message}`);
+                    if (action === 'reset' || action === 'stop') {
+                        flightPath.setLatLngs([]);
+                        clearMission();
+                    }
+                } else {
+                    showNotification(`[!] ${result.message}`);
+                }
+            } catch (err) {
+                showNotification('[!] Komut gönderilemedi (sunucu erişilemiyor).');
+            }
+        }
+
+        // --- CANLI TELEMETRİ ALMA ---
+        async function fetchTelemetry() {
+            try {
+                const response = await fetch('/api/telemetry?t=' + Date.now());
+                if (!response.ok) return;
+                const data = await response.json();
+
+                if (data.lat && data.lon) {
+                    const prevLat = currentDroneLat;
+                    const prevLon = currentDroneLon;
+                    currentDroneLat = data.lat;
+                    currentDroneLon = data.lon;
+                    if (data.home_lat && data.home_lon) {
+                        homeLat = data.home_lat;
+                        homeLon = data.home_lon;
+                    }
+
+                    droneMarker.setLatLng([data.lat, data.lon]);
+
+                    // Uçağın burnunu hareket (rota) yönüne en kısa açıdan pürüzsüz döndür (takla atmasını önler)
+                    const dLat = data.lat - prevLat;
+                    const dLon = data.lon - prevLon;
+                    const moveDist = Math.hypot(dLat, dLon);
+                    let targetAngle = null;
+                    if (moveDist > 0.000003) {
+                        const dy = dLat * 111320.0;
+                        const dx = dLon * (111320.0 * Math.cos(prevLat * Math.PI / 180));
+                        targetAngle = (Math.atan2(dx, dy) * 180 / Math.PI + 360) % 360;
+                    } else if (data.speed > 0.5 && data.heading !== undefined) {
+                        targetAngle = data.heading;
+                    }
+                    if (targetAngle !== null) {
+                        const delta = ((targetAngle - currentDisplayHeading + 540) % 360) - 180;
+                        currentDisplayHeading += delta;
+                        const wrapper = document.getElementById('drone-svg-wrapper');
+                        if (wrapper) {
+                            wrapper.style.transform = `rotate(${currentDisplayHeading}deg)`;
+                        }
+                    }
+
+                    if (data.speed > 0.1 || data.armed) {
+                        const pts = flightPath.getLatLngs();
+                        const last = pts.length > 0 ? pts[pts.length - 1] : null;
+                        if (!last || Math.abs(last.lat - data.lat) > 1e-6 || Math.abs(last.lng - data.lon) > 1e-6) {
+                            flightPath.addLatLng([data.lat, data.lon]);
+                            flightPath.bringToFront();
+                        }
+                    }
+
+                    // Uçak sembolü sabit yönlü kalsın (pusula dönüşlerinde takla atmasını önler)
+
+                    document.getElementById('mode-val').innerText = data.mode || "PISTTE";
+                    document.getElementById('alt-val').innerText = (data.alt || 0).toFixed(1) + " m";
+                    document.getElementById('speed-val').innerText = (data.speed || 0).toFixed(1) + " m/s";
+                    document.getElementById('heading-val').innerText = Math.round(data.heading || 0) + "°";
+
+                    // Kamera durumu
+                    const camImg = document.getElementById('drone-cam-img');
+                    const camPlaceholder = document.getElementById('cam-placeholder');
+                    const camDot = document.getElementById('cam-dot');
+                    if (data.camera_active) {
+                        camImg.style.display = 'block';
+                        camPlaceholder.style.display = 'none';
+                        camDot.className = 'cam-status-dot live';
+                    } else {
+                        camImg.style.display = 'none';
+                        camPlaceholder.style.display = 'block';
+                        camDot.className = 'cam-status-dot';
+                    }
+
+                    // Hangi noktaya gidiliyorsa onu yeşil yap
+                    if (data.current_wp && data.current_wp > 0) {
+                        const activePin = document.getElementById(`wp-marker-${data.current_wp}`);
+                        if (activePin) activePin.classList.add('active');
+                    }
+
+                    const connPill = document.getElementById('conn-pill');
+                    connPill.innerText = data.speed > 0 ? "UÇUŞTA" : "HAREKETSİZ";
+                    connPill.className = data.speed > 0 ? "status-pill status-connected" : "status-pill status-sim";
+
+                    const armBadge = document.getElementById('arm-badge');
+                    const armVal = document.getElementById('arm-val');
+                    if (data.armed) {
+                        armBadge.className = "badge armed";
+                        armVal.innerText = "ARMED";
+                    } else {
+                        armBadge.className = "badge disarmed";
+                        armVal.innerText = "DISARMED";
+                    }
+
+                    // PX4 / Gazebo hız limitlerini arayüze yansıt
+                    if (data.min_speed !== undefined && data.max_speed !== undefined) {
+                        const slider = document.getElementById('speed-slider');
+                        const numberInput = document.getElementById('speed-number');
+                        const limitInfo = document.getElementById('speed-limit-info');
+                        slider.min = data.min_speed;
+                        slider.max = data.max_speed;
+                        numberInput.min = data.min_speed;
+                        numberInput.max = data.max_speed;
+                        limitInfo.innerText = `Limit: ${data.min_speed}–${data.max_speed} m/s (${data.speed_source || 'VARSAYILAN'})`;
+
+                        const curVal = parseFloat(numberInput.value);
+                        if (!isNaN(curVal) && (curVal > data.max_speed || curVal < data.min_speed)) {
+                            const clamped = Math.min(Math.max(curVal, data.min_speed), data.max_speed);
+                            syncSpeedInputs(clamped);
+                        }
+                    }
+                }
+            } catch (err) {}
+        }
+
+        setInterval(fetchTelemetry, 250);
+    </script>
+</body>
+</html>
